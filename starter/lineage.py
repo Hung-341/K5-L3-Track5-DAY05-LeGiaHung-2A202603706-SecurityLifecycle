@@ -34,7 +34,10 @@ def build_run_event(context: RunContext, event_type: str, inputs: list[DatasetRe
     if event_type not in {"START", "COMPLETE", "FAIL"}:
         raise ValueError("Loại sự kiện lineage chưa được hỗ trợ")
     sources = [dataset(ref) for ref in sorted(inputs)]
-    raise NotImplementedError("TODO CP4: build_run_event")
+    # Chỉ run COMPLETE mới công bố output; START và FAIL không tạo cạnh lineage.
+    targets = [dataset(ref, column_lineage_facet(ref, column_edges))
+               for ref in sorted(outputs)] if event_type == "COMPLETE" else []
+    return to_wire(context, event_type, sources, targets)
 
 
 def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
@@ -50,4 +53,31 @@ def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch5 s45–s58, Ch7 s75–s77 và s96.
     """
-    raise NotImplementedError("TODO CP4: trace_impact")
+    runs = defaultdict(list)
+    for event in events:
+        if event["run"]["runId"] in run_ids:
+            runs[event["run"]["runId"]].append(event)
+    observed = set()
+    for group in runs.values():
+        group = sorted(group, key=lambda event: event["eventTime"])
+        jobs = {(event["job"]["namespace"], event["job"]["name"]) for event in group}
+        if [event["eventType"] for event in group] != ["START", "COMPLETE"] or len(jobs) != 1:
+            continue
+        for out in group[1]["outputs"]:
+            fields = out.get("facets", {}).get("columnLineage", {}).get("fields", {})
+            for name, spec in fields.items():
+                target = ColumnRef(out["namespace"], out["name"], name)
+                for source in spec.get("inputFields", []):
+                    observed.add(ColumnEdge(
+                        ColumnRef(source["namespace"], source["name"], source["field"]), target))
+    confirmed = reachable(origin, observed)
+    possible = reachable(origin, observed | expected_edges)
+    impacts, paths = {}, {}
+    for column in sorted(possible):
+        if column == origin:
+            continue
+        key = f"{column.name}/{column.field}"
+        impacts[key] = "CONFIRMED_IMPACT" if column in confirmed else "POSSIBLE_IMPACT"
+        paths[key] = confirmed.get(column, possible[column])
+    return ImpactResult(f"{len(observed & expected_edges)}/{len(expected_edges)}",
+                        sorted(observed), impacts, paths)

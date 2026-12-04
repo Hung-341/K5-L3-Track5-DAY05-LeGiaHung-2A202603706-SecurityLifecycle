@@ -14,4 +14,21 @@ def review(document: dict, orders: Contract, customers: Contract) -> list[str]:
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và B-M1 s97.
     """
-    raise NotImplementedError("TODO S5: review")
+    columns = {}
+    for item in document["schema"][0]["properties"]:
+        columns[item["name"]] = item
+    truth, draft_doc = contract_columns(orders), Contract(document, "")
+
+    def domain(column):
+        values = enum(column) if column else None
+        return None if values is None else set(values)
+
+    checks = [
+        ("PHONE_CLASSIFICATION", columns.get("phone", {}).get("classification")
+         != contract_columns(customers)["phone"].get("classification")),
+        ("AMOUNT_REQUIRED", bool(columns.get("amount_vnd", {}).get("required"))
+         != bool(truth["amount_vnd"].get("required"))),
+        ("STATUS_ENUM", domain(columns.get("status")) != domain(truth["status"])),
+        ("PRIMARY_KEY", contract_primary_key(draft_doc) != contract_primary_key(orders)),
+    ]
+    return [code for code, wrong in checks if wrong]
